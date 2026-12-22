@@ -15,14 +15,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Aplicar parche de pausa de fondos
+      - name: Aplicar parches (todos los archivos .patch de la raiz)
         shell: bash
         run: |
-          if [ -f pausa-wallpaper.patch ]; then
-            git apply --verbose pausa-wallpaper.patch
-          else
-            echo "No hay pausa-wallpaper.patch; se compila sin cambios."
+          shopt -s nullglob
+          parches=(*.patch)
+          if [ ${#parches[@]} -eq 0 ]; then
+            echo "No hay archivos .patch; se compila sin cambios."
           fi
+          for p in "${parches[@]}"; do
+            echo "Aplicando $p"
+            git apply --verbose "$p"
+          done
 
       - uses: ./.github/actions/setup
         with:
