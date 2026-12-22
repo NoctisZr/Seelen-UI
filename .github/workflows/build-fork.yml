@@ -1,0 +1,60 @@
+name: Build fork
+
+# Compila Seelen UI en tu fork SIN las claves oficiales:
+# 1) aplica pausa-wallpaper.patch, 2) crea una clave de firma temporal,
+# 3) compila y 4) deja el instalador (.exe) para descargar.
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 120
+    env:
+      TARGET: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Aplicar parche de pausa de fondos
+        shell: bash
+        run: |
+          if [ -f pausa-wallpaper.patch ]; then
+            git apply --verbose pausa-wallpaper.patch
+          else
+            echo "No hay pausa-wallpaper.patch; se compila sin cambios."
+          fi
+
+      - uses: ./.github/actions/setup
+        with:
+          rust-targets: ${{ env.TARGET }}
+          cache-key-prefix: rust-build-${{ env.TARGET }}
+
+      - name: Instalar dependencias del frontend
+        run: npm install
+
+      - name: Crear clave de firma temporal e incrustar su clave publica
+        shell: bash
+        run: |
+          npx tauri signer generate --ci -w "$RUNNER_TEMP/slu.key" -p "forkbuild"
+          PUB=$(tr -d '\r\n' < "$RUNNER_TEMP/slu.key.pub")
+          sed -i -E "s|(MINISIGN_PUBLIC_KEY: &str = \")[^\"]*(\")|\1${PUB}\2|" src/background/utils/integrity/checksums.rs
+          sed -i -E "s|(SIGN_PUB_KEY: &str = \")[^\"]*(\")|\1${PUB}\2|" src/background/utils/updater.rs
+          grep -c "$PUB" src/background/utils/integrity/checksums.rs src/background/utils/updater.rs
+          echo "TAURI_SIGNING_PRIVATE_KEY=$(tr -d '\r\n' < "$RUNNER_TEMP/slu.key")" >> "$GITHUB_ENV"
+          echo "TAURI_SIGNING_PRIVATE_KEY_PASSWORD=forkbuild" >> "$GITHUB_ENV"
+
+      - name: Compilar hook DLL
+        run: cargo build --release --target ${{ env.TARGET }} -p sluhk
+
+      - name: Compilar binarios
+        run: npx tauri build --ci --verbose --no-bundle --target ${{ env.TARGET }}
+
+      - name: Crear instalador
+        run: npx tauri bundle --ci --verbose --target ${{ env.TARGET }} --no-sign --no-binary-patching
+
+      - name: Subir instalador
+        uses: actions/upload-artifact@v4
+        with:
+          name: seelen-instalador
+          path: target/${{ env.TARGET }}/release/bundle/nsis/*.exe
+          if-no-files-found: error
