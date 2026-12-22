@@ -1,0 +1,74 @@
+diff --git a/src/background/platform/hook/windows/mod.rs b/src/background/platform/hook/windows/mod.rs
+index cf7d678..455a57c 100644
+--- a/src/background/platform/hook/windows/mod.rs
++++ b/src/background/platform/hook/windows/mod.rs
+@@ -63,6 +63,9 @@ extern "system" fn raw_win_event_hook_recv(
+         return;
+     }
+ 
++    // hides the legacy native volume/brightness OSD (replaced by the Flyouts widget)
++    SeelenWeg::hide_legacy_osd(event, origin).log_error();
++
+     // deprecated code refactor this on future.
+     if FULL_STATE.load().is_weg_enabled() {
+         // raw events should be only used for a fastest and immediately processing
+diff --git a/src/background/widgets/weg/windows/raw_events.rs b/src/background/widgets/weg/windows/raw_events.rs
+index 22f5894..4824f07 100644
+--- a/src/background/widgets/weg/windows/raw_events.rs
++++ b/src/background/widgets/weg/windows/raw_events.rs
+@@ -5,14 +5,54 @@ use windows::Win32::{
+     },
+ };
+ 
++use seelen_core::resource::WidgetId;
++
+ use crate::{
+-    error::Result, pcstr, platform::window::Window, widgets::weg::SeelenWeg,
++    error::Result, pcstr, platform::window::Window, state::FULL_STATE, widgets::weg::SeelenWeg,
+     windows_api::WindowsApi,
+ };
+ 
+ static TASKBAR_CLASS: [&str; 2] = ["Shell_TrayWnd", "Shell_SecondaryTrayWnd"];
+ 
+ impl SeelenWeg {
++    /// Hides the legacy native volume/brightness OSD (Windows 10 / early Windows 11 style, a small
++    /// explorer.exe window) while the Flyouts widget is enabled, so both bars don't show at once.
++    /// Best effort: it depends on the Windows build and explorer can show the window again, in
++    /// which case the next show event hides it again.
++    pub fn hide_legacy_osd(event: u32, origin_hwnd: HWND) -> Result<()> {
++        if event != EVENT_OBJECT_SHOW && event != EVENT_OBJECT_CREATE {
++            return Ok(());
++        }
++
++        let origin = Window::from(origin_hwnd);
++        if !origin.class().eq("NativeHWNDHost") || !origin.title().is_empty() {
++            return Ok(());
++        }
++
++        let flyouts: WidgetId = "@seelen/flyouts".into();
++        if !FULL_STATE.load().is_widget_enabled(&flyouts) {
++            return Ok(());
++        }
++
++        let is_explorer = origin
++            .exe_path()
++            .is_ok_and(|path| path.ends_with("explorer.exe"));
++        let is_small = origin
++            .outer_rect()
++            .is_ok_and(|rect| rect.width() <= 600 && rect.height() <= 600);
++        if !is_explorer || !is_small {
++            return Ok(());
++        }
++
++        let directui = unsafe {
++            FindWindowExA(Some(origin_hwnd), None, pcstr!("DirectUIHWND"), None)
++        };
++        if directui.is_ok_and(|hwnd| !hwnd.is_invalid()) {
++            WindowsApi::show_window_async(origin_hwnd, SW_HIDE)?;
++        }
++        Ok(())
++    }
++
+     // move this to independent function as this should work independently if dock is enabled or not
+     pub fn process_raw_win_event(event: u32, origin_hwnd: HWND) -> Result<()> {
+         let origin = Window::from(origin_hwnd);
