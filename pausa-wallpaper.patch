@@ -1,0 +1,122 @@
+diff --git a/libs/ui/svelte/components/Wallpaper/Wallpaper.svelte b/libs/ui/svelte/components/Wallpaper/Wallpaper.svelte
+index d0496b1..08fb4c8 100644
+--- a/libs/ui/svelte/components/Wallpaper/Wallpaper.svelte
++++ b/libs/ui/svelte/components/Wallpaper/Wallpaper.svelte
+@@ -51,10 +51,10 @@
+         <VideoWallpaper {definition} {config} {muted} {paused} onLoad={handleLoad} />
+       {/if}
+     {:else if definition.type === WallpaperKind.Layered || definition.type === WallpaperKind.MediaPlayer}
+-      <ThemedWallpaper {definition} {config} onLoad={handleLoad} />
++      <ThemedWallpaper {definition} {config} {paused} onLoad={handleLoad} />
+     {/if}
+   {:else}
+-    <ThemedWallpaper onLoad={handleLoad} />
++    <ThemedWallpaper {paused} onLoad={handleLoad} />
+   {/if}
+ 
+   {#if config.withOverlay && loaded}
+diff --git a/libs/ui/svelte/components/Wallpaper/components/ThemedWallpaper.svelte b/libs/ui/svelte/components/Wallpaper/components/ThemedWallpaper.svelte
+index 9d23caf..c9ba382 100644
+--- a/libs/ui/svelte/components/Wallpaper/components/ThemedWallpaper.svelte
++++ b/libs/ui/svelte/components/Wallpaper/components/ThemedWallpaper.svelte
+@@ -7,9 +7,23 @@
+   import Default from "./Default.svelte";
+   import DOMPurify from "dompurify";
+ 
+-  let { definition, config, onLoad }: Pick<BaseProps, "definition" | "config" | "onLoad"> = $props();
++  let {
++    definition,
++    config,
++    onLoad,
++    paused,
++  }: Pick<BaseProps, "definition" | "config" | "onLoad" | "paused"> = $props();
+ 
+   let styleEl = $state<HTMLStyleElement>();
++  let wallpaperEl = $state<HTMLDivElement>();
++
++  // Wallpaper authors that animate with JS (canvas, requestAnimationFrame...) can listen this event
++  // on their own root element (`el.closest(".wallpaper")`) to stop their loops while it is paused.
++  $effect(() => {
++    wallpaperEl?.dispatchEvent(
++      new CustomEvent("wallpaper-paused", { detail: { paused: !!paused } }),
++    );
++  });
+ 
+   let safeHtml = $derived(DOMPurify.sanitize(definition?.html || ""));
+   let safeCss = $derived(definition?.css?.replace(/<\/style/gi, "<\\/style") || "");
+@@ -54,11 +68,21 @@
+ </script>
+ 
+ {#if !definition || (definition.type === "MediaPlayer" && !wallState.player)}
+-  <div id="@default/wallpaper" class={["wallpaper", "default-wallpaper"]}>
++  <div
++    id="@default/wallpaper"
++    class={["wallpaper", "default-wallpaper"]}
++    data-paused={paused ? "true" : "false"}
++  >
+     <Default />
+   </div>
+ {:else}
+-  <div id={definition.id} class="wallpaper" style={wallpaperStyle}>
++  <div
++    id={definition.id}
++    class="wallpaper"
++    style={wallpaperStyle}
++    data-paused={paused ? "true" : "false"}
++    bind:this={wallpaperEl}
++  >
+     <style bind:this={styleEl}></style>
+     <BackgroundByLayers />
+     {@html safeHtml}
+@@ -71,4 +95,12 @@
+     width: 100%;
+     height: 100%;
+   }
++
++  /* freezes CSS animations (the last frame stays visible, same as a paused video) */
++  :global(.wallpaper[data-paused="true"]),
++  :global(.wallpaper[data-paused="true"] *),
++  :global(.wallpaper[data-paused="true"] *::before),
++  :global(.wallpaper[data-paused="true"] *::after) {
++    animation-play-state: paused !important;
++  }
+ </style>
+diff --git a/src/ui/svelte/wallpaper-manager/state.svelte.ts b/src/ui/svelte/wallpaper-manager/state.svelte.ts
+index c47bb18..b15df32 100644
+--- a/src/ui/svelte/wallpaper-manager/state.svelte.ts
++++ b/src/ui/svelte/wallpaper-manager/state.svelte.ts
+@@ -16,6 +16,7 @@ import {
+ import WallpaperState from "libs/ui/svelte/components/Wallpaper/state.svelte.ts";
+ import { rootEffectAsync } from "libs/ui/svelte/utils/RootEffect.svelte.ts";
+ import { monitors } from "libs/ui/svelte/runes/monitors.svelte.ts";
++import { windowsOnActiveWorkspaces } from "libs/ui/svelte/utils/workspaceFilter.ts";
+ 
+ const settings = $derived.by(() => ({
+   ..._settings.value.byWidget["@seelen/wallpaper-manager"],
+@@ -57,11 +58,23 @@ const desiredPausedMonitors = $derived.by(() => {
+   }
+ 
+   const paused = new Set<string>();
+-  const visibleWindows = interactables.value.filter((w) => !w.isIconic && w.rect != null);
++  // only windows that are really visible: not minimized and on a workspace currently shown.
++  // (windows living on another workspace must not keep this wallpaper paused)
++  const visibleWindows = windowsOnActiveWorkspaces(interactables.value, virtualDesktops.value).filter(
++    (w) => !w.isIconic && w.rect != null,
++  );
+ 
+   for (const monitor of monitors.all) {
+-    const windowRects = visibleWindows.filter((w) => w.monitor === monitor.id).map((w) => w.rect!);
+-    if (calculateMonitorCoverage(monitor.rect, windowRects) > settings.coveragePauseThreshold) {
++    const onMonitor = visibleWindows.filter((w) => w.monitor === monitor.id);
++
++    // a maximized or fullscreen window always hides the wallpaper, no matter the threshold
++    if (onMonitor.some((w) => w.isZoomed || w.isFullscreen)) {
++      paused.add(monitor.id);
++      continue;
++    }
++
++    const windowRects = onMonitor.map((w) => w.rect!);
++    if (calculateMonitorCoverage(monitor.rect, windowRects) >= settings.coveragePauseThreshold) {
+       paused.add(monitor.id);
+     }
+   }
