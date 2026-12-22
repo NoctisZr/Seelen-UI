@@ -32,6 +32,11 @@ jobs:
       - name: Instalar dependencias del frontend
         run: npm install
 
+      # El repo trae @tauri-apps/api 2.13 pero el crate de Rust tauri 2.12: la CLI de Tauri
+      # se niega a compilar si no coinciden. Bajamos solo el paquete npm a 2.12 (sin tocar package.json).
+      - name: Alinear version de Tauri (npm = Rust)
+        run: npm install --no-save "@tauri-apps/api@~2.12.0"
+
       - name: Crear clave de firma temporal e incrustar su clave publica
         shell: bash
         run: |
